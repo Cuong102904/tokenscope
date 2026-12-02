@@ -247,3 +247,17 @@ fn hot_path_collect_smoke_is_fast() {
         "collect smoke took too long: {elapsed:?}"
     );
 }
+
+#[test]
+fn usage_adapters_spawn_only_through_the_shared_runner() {
+    for f in ["agy", "claude_usage", "codex_usage"] {
+        let src = fs::read_to_string(repo_root().join(format!("src/adapters/{f}.rs"))).unwrap();
+        let src = strip_line_comments(&src);
+        for bad in ["Command::new", "run_with_timeout", ".spawn(", "\"sh\""] {
+            assert!(
+                !src.contains(bad),
+                "{f}.rs must use adapters::runner, found {bad}"
+            );
+        }
+    }
+}

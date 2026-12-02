@@ -7,6 +7,7 @@ pub mod codex_usage;
 pub mod opencode;
 pub mod pi;
 pub mod refresh;
+pub mod runner;
 
 use crate::config::Config;
 use crate::model::{Batch, Vendor};

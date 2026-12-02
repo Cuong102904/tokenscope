@@ -9,18 +9,16 @@
 //! `codex login`), [`follow_switch`] asks for the new account's limits right away.
 
 pub use super::refresh::RefreshOutcome;
-use super::refresh::{resolve, throttle};
+use super::refresh::{gate, resolve};
+use super::runner::{RunError, Spec};
 use crate::adapters::codex::scope_for;
 use crate::config::Config;
 use crate::model::{Batch, LimitSnapshot, Vendor, sha8};
 use crate::paths::Paths;
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::sync::mpsc::{self, RecvTimeoutError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const KV_LAST_REFRESH: &str = "codex:last_refresh";
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(20);
@@ -75,63 +73,28 @@ pub fn parse_rate_limits(result: &Value, measured_at: i64) -> Vec<LimitSnapshot>
 
 /// Ask `codex app-server` for the rate limits and return the `result` object. The
 /// process is killed as soon as the answer (or the timeout) arrives.
-fn ask(bin: &Path, dir: &Path, timeout: Duration) -> anyhow::Result<Value> {
-    let mut child = Command::new(bin)
-        .arg("app-server")
-        .current_dir(dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    let mut stdin = child.stdin.take().expect("piped stdin");
-    let stdout = child.stdout.take().expect("piped stdout");
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if tx.send(line).is_err() {
-                break;
-            }
-        }
-    });
-    let result = (|| {
-        // stdin stays open until the answer: app-server stops at EOF without replying
-        for msg in [
-            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
-                   "params": {"clientInfo": {"name": "tokenscope", "version": env!("CARGO_PKG_VERSION")}}}),
-            json!({"jsonrpc": "2.0", "method": "initialized"}),
-            json!({"jsonrpc": "2.0", "id": READ_ID, "method": "account/rateLimits/read"}),
-        ] {
-            writeln!(stdin, "{msg}")?;
-        }
-        stdin.flush()?;
-        let deadline = Instant::now() + timeout;
-        loop {
-            let line = match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(l) => l,
-                Err(RecvTimeoutError::Timeout) => anyhow::bail!(
-                    "codex app-server timed out after {}s",
-                    timeout.as_secs_f32()
-                ),
-                Err(RecvTimeoutError::Disconnected) => {
-                    anyhow::bail!("codex app-server exited without answering")
-                }
-            };
-            let Ok(v) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
+fn ask(bin: &Path, dir: &Path, timeout: Duration) -> Result<Value, RunError> {
+    // stdin stays open until the answer: app-server stops at EOF without replying
+    let messages = [
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize",
+               "params": {"clientInfo": {"name": "tokenscope", "version": env!("CARGO_PKG_VERSION")}}}),
+        json!({"jsonrpc": "2.0", "method": "initialized"}),
+        json!({"jsonrpc": "2.0", "id": READ_ID, "method": "account/rateLimits/read"}),
+    ]
+    .map(|m| m.to_string());
+    Spec::new("codex app-server", bin, timeout)
+        .args(["app-server"])
+        .dir(dir)
+        .converse(&messages, |line| {
+            let v = serde_json::from_str::<Value>(line).ok()?;
             if v["id"].as_i64() != Some(READ_ID) {
-                continue; // notifications and the initialize reply
+                return None; // notifications and the initialize reply
             }
-            if let Some(m) = v["error"]["message"].as_str() {
-                anyhow::bail!("codex app-server: {m}");
-            }
-            return Ok(v["result"].clone());
-        }
-    })();
-    drop(stdin);
-    let _ = child.kill();
-    let _ = child.wait();
-    result
+            Some(match v["error"]["message"].as_str() {
+                Some(m) => Err(RunError::parse(format!("codex app-server: {m}"))),
+                None => Ok(v["result"].clone()),
+            })
+        })
 }
 
 /// Ask `codex app-server` (binary from `$PATH`) unless one ran within 5 minutes.
@@ -168,12 +131,10 @@ pub fn refresh_with_timeout(
     now: i64,
     timeout: Duration,
 ) -> anyhow::Result<RefreshOutcome> {
-    let Some(bin) = resolve(bin) else {
-        return Ok(RefreshOutcome::NotInstalled);
+    let bin = match gate(conn, bin, KV_LAST_REFRESH, now)? {
+        Ok(bin) => bin,
+        Err(outcome) => return Ok(outcome),
     };
-    if let Some(throttled) = throttle(conn, KV_LAST_REFRESH, now)? {
-        return Ok(throttled);
-    }
     ask_and_store(paths, conn, &bin, now, timeout)
 }
 
@@ -271,10 +232,9 @@ fn ask_and_store(
 ) -> anyhow::Result<RefreshOutcome> {
     // inside ~/.tokenscope, never next to the user's projects
     let dir = paths.data_dir();
-    std::fs::create_dir_all(&dir)?;
     let snaps = parse_rate_limits(&ask(bin, &dir, timeout)?, now);
     if snaps.is_empty() {
-        anyhow::bail!("codex app-server returned no rate limits");
+        return Err(RunError::parse("codex app-server returned no rate limits").into());
     }
     crate::db::write_batch(
         conn,
