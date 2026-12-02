@@ -15,6 +15,18 @@ pub enum RefreshOutcome {
     NotInstalled,
 }
 
+impl RefreshOutcome {
+    /// The classification of a refresh that did not run (`None` when it ran).
+    pub fn failure_kind(&self) -> Option<super::runner::FailureKind> {
+        use super::runner::FailureKind;
+        match self {
+            RefreshOutcome::Ran => None,
+            RefreshOutcome::Throttled { .. } => Some(FailureKind::Throttled),
+            RefreshOutcome::NotInstalled => Some(FailureKind::NotInstalled),
+        }
+    }
+}
+
 /// Resolve `bin` (a path, or a name looked up on `$PATH`) to an existing file.
 pub fn resolve(bin: &Path) -> Option<PathBuf> {
     if bin.components().count() > 1 {
@@ -48,4 +60,21 @@ pub fn throttle(conn: &Connection, key: &str, now: i64) -> anyhow::Result<Option
         params![key, now.to_string()],
     )?;
     Ok(None)
+}
+
+/// The shared start of every on-demand refresh: the binary must exist and the per-tool
+/// throttle must allow a run (stamping it). `Err(outcome)` says why not.
+pub fn gate(
+    conn: &Connection,
+    bin: &Path,
+    kv_key: &str,
+    now: i64,
+) -> anyhow::Result<Result<PathBuf, RefreshOutcome>> {
+    let Some(bin) = resolve(bin) else {
+        return Ok(Err(RefreshOutcome::NotInstalled));
+    };
+    if let Some(throttled) = throttle(conn, kv_key, now)? {
+        return Ok(Err(throttled));
+    }
+    Ok(Ok(bin))
 }
