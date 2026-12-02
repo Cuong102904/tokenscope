@@ -1,0 +1,31 @@
+#!/bin/sh
+set -eu
+
+REMOTE_NAME="${1:-}"
+REMOTE_URL="${2:-}"
+
+if [ "$REMOTE_NAME" = "origin" ]; then
+  echo "ERROR: Refusing push to remote 'origin' ($REMOTE_URL)." >&2
+  echo "       In tokenscope, 'origin' points to an unrelated repository." >&2
+  echo "       Push a feature branch to 'customer' instead: git push customer <branch>" >&2
+  exit 1
+fi
+
+case "$REMOTE_URL" in
+  *theinfitech/tohaku*)
+    echo "ERROR: Refusing push to unrelated repository ($REMOTE_URL)." >&2
+    echo "       Push a feature branch to 'customer' instead: git push customer <branch>" >&2
+    exit 1
+    ;;
+esac
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -z "${remote_ref:-}" ] && continue
+  if [ "$remote_ref" = "refs/heads/main" ]; then
+    echo "ERROR: Direct pushes to 'main' are blocked ($local_ref -> $remote_ref)." >&2
+    echo "       Push a feature branch to 'customer' and open a PR on Cuong102904/tokenscope." >&2
+    exit 1
+  fi
+done
+
+exit 0

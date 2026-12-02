@@ -119,3 +119,13 @@ in `tests/fixtures/<vendor>/`; never commit real log lines (they carry project n
 protocol works well: wait for `#status` to read "Updated at …", check no page errors, take a
 screenshot), in both light and dark theme and at phone width (no horizontal page scroll).
 Use the demo data from `scripts/demo/` for anything that will be shared or committed.
+
+## Agent harness
+
+See `AGENTS.md` and `docs/harness/README.md` for the multi-agent verification and automation harness:
+
+- `scripts/harness/verify.sh [--fast|--full|--ui|--no-ui|--strict-ci|--report <path>]`: unified mechanical check (`fmt`, `clippy`, `cargo test`, JS syntax check, shell check, privacy guard, harness unit tests, and headless Chrome UI E2E).
+- `scripts/harness/install-hooks.sh`: installs `.githooks/` (`pre-commit` privacy/lint check and `pre-push` guard blocking `origin` and `main`).
+- `.claude/` (`settings.json`, `hooks/`, `skills/`): project-level Claude Code safety hooks (`pre_tool_guard.py`, `post_edit_check.sh`, `stop_gate.sh`) and refactor/verify/PR skills.
+- `tests/common/mod.rs` (`TestSandbox`) & `tests/arch_invariants.rs`: shared isolated test sandbox with fake-CLI fault injection and architectural invariant tests.
+- `scripts/harness/worktree.sh` & `scripts/harness/run_loop.py`: worktree lifecycle helper and autonomous coding loop runner backed by `docs/harness/TASKS.json`.

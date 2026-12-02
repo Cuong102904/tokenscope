@@ -34,3 +34,9 @@ jobs:
         run: cargo test --all-targets
       - name: Shellcheck install.sh
         run: shellcheck install.sh
+      - name: JS syntax check
+        run: node --check assets/web/app.js
+      - name: Privacy guard
+        run: python3 scripts/harness/privacy_guard.py --repo
+      - name: Harness tests
+        run: python3 -m unittest scripts/harness/test_harness.py

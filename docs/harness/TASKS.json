@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "base_branch": "customer/main",
+  "tasks": [
+    {
+      "id": "T1-provider-trait",
+      "title": "Unify external limit/identity polling behind deterministic provider runner",
+      "status": "pending",
+      "branch": "refactor/provider-runner",
+      "depends_on": [],
+      "verify_profile": "full",
+      "max_attempts": 3,
+      "spec": "Extract a shared subprocess/provider runner abstraction for on-demand limit & identity adapters (claude_usage, codex_usage, agy) with uniform timeout handling, explicit error classification (not installed, throttled, timeout, parse error), isolated working directory, and zero direct shell string interpolation.",
+      "acceptance_criteria": [
+        "Shared runner abstraction enforces timeout and captures structured failure kinds",
+        "claude_usage, codex_usage, and agy reuse the shared runner without duplicate process spawning logic",
+        "Tests use TestSandbox fake binaries (ok, fail, hang, malformed) with zero real CLI invocations",
+        "scripts/harness/verify.sh --full passes"
+      ]
+    },
+    {
+      "id": "T2-db-migrations",
+      "title": "Introduce explicit SQLite schema migration framework (v1 -> v2+)",
+      "status": "pending",
+      "branch": "refactor/db-migrations",
+      "depends_on": [
+        "T1-provider-trait"
+      ],
+      "verify_profile": "full",
+      "max_attempts": 3,
+      "spec": "Replace the rigid user_version == 1 check in src/db.rs with an ordered, transactional migration pipeline supporting schema evolution from v1 to v2+ while preserving WAL mode, existing data, and rejecting non-tokenscope databases.",
+      "acceptance_criteria": [
+        "Migrations run transactionally and advance PRAGMA user_version cleanly",
+        "Upgrade tests verify migrating populated v1 database fixtures preserves usage, limits, and kv rows",
+        "Invalid/foreign SQLite databases are still rejected cleanly",
+        "scripts/harness/verify.sh --full passes"
+      ]
+    },
+    {
+      "id": "T3-account-identity",
+      "title": "Unify account identity and registry across usage logs and limit snapshots",
+      "status": "pending",
+      "branch": "refactor/account-identity",
+      "depends_on": [
+        "T2-db-migrations"
+      ],
+      "verify_profile": "full",
+      "max_attempts": 3,
+      "spec": "Introduce a single internal account identity resolver and local account registry so usage rows and limit snapshots join under one canonical key without requiring external switcher tools, while maintaining safety/privacy rules.",
+      "acceptance_criteria": [
+        "Canonical account key generation is shared across adapters and limit sources",
+        "Legacy default/email keys migrate cleanly without duplicating account cards",
+        "Missing or malformed metadata falls back gracefully without panics",
+        "scripts/harness/verify.sh --full passes"
+      ]
+    },
+    {
+      "id": "T4-control-plane-hardening",
+      "title": "Decouple refresh orchestration from server handlers and verify dashboard",
+      "status": "pending",
+      "branch": "refactor/control-plane-hardening",
+      "depends_on": [
+        "T3-account-identity"
+      ],
+      "verify_profile": "full",
+      "max_attempts": 3,
+      "spec": "Move refresh/orchestration coordination out of axum request handlers and collector loops into a testable control-plane coordinator with per-provider health/cooldown state, graceful degradation, and full browser E2E verification.",
+      "acceptance_criteria": [
+        "Server handlers remain thin and enforce host_guard + X-Tokenscope checks",
+        "Slow or failing external providers never block collect or dashboard responses",
+        "Headless Chrome UI verification passes on desktop and 390px phone in light and dark themes",
+        "scripts/harness/verify.sh --full passes"
+      ]
+    }
+  ]
+}

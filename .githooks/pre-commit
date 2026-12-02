@@ -1,0 +1,43 @@
+#!/bin/sh
+set -eu
+
+ROOT=$(git rev-parse --show-toplevel)
+cd "$ROOT"
+
+python3 scripts/harness/privacy_guard.py --staged
+
+STAGED=$(git diff --cached --name-only --diff-filter=ACMR)
+[ -z "$STAGED" ] && exit 0
+
+HAS_RS=0
+JS_FILES=""
+SH_FILES=""
+
+for f in $STAGED; do
+  case "$f" in
+    *.rs) HAS_RS=1 ;;
+    *.js|*.mjs)
+      case "$f" in
+        *chart.umd.min.js) ;;
+        *) JS_FILES="$JS_FILES $f" ;;
+      esac
+      ;;
+    *.sh|.githooks/*) SH_FILES="$SH_FILES $f" ;;
+  esac
+done
+
+if [ "$HAS_RS" -eq 1 ]; then
+  cargo fmt --all --check
+fi
+
+if [ -n "$JS_FILES" ] && command -v node >/dev/null 2>&1; then
+  for jf in $JS_FILES; do
+    [ -f "$jf" ] && node --check "$jf"
+  done
+fi
+
+if [ -n "$SH_FILES" ]; then
+  for sf in $SH_FILES; do
+    [ -f "$sf" ] && sh -n "$sf"
+  done
+fi
