@@ -1,7 +1,8 @@
 //! Antigravity (`agy`): weekly limits only, and only on demand via `refresh`
 //! (running `agy -p "/usage"` may consume quota, so `collect` never runs it).
 pub use super::refresh::RefreshOutcome;
-use super::refresh::{resolve, throttle};
+use super::refresh::{gate, resolve};
+use super::runner::{FailureKind, RunError, Spec};
 use super::{Adapter, CollectCtx, Discovery};
 use crate::config::Config;
 use crate::model::{Batch, LimitSnapshot, Vendor, sha8};
@@ -10,7 +11,6 @@ use crate::safety;
 use rusqlite::Connection;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 const KV_LAST_REFRESH: &str = "agy:last_refresh";
@@ -152,21 +152,14 @@ pub fn refresh_with_timeout(
     now: i64,
     timeout: Duration,
 ) -> anyhow::Result<RefreshOutcome> {
-    let Some(bin) = resolve(bin) else {
-        return Ok(RefreshOutcome::NotInstalled);
+    let bin = match gate(conn, bin, KV_LAST_REFRESH, now)? {
+        Ok(bin) => bin,
+        Err(outcome) => return Ok(outcome),
     };
-    if let Some(throttled) = throttle(conn, KV_LAST_REFRESH, now)? {
-        return Ok(throttled);
-    }
-    let mut cmd = Command::new(&bin);
-    cmd.args(["-p", "/usage"]);
-    let out = crate::statusline::run_with_timeout(cmd, b"", timeout).ok_or_else(|| {
-        anyhow::anyhow!(
-            "agy /usage failed to start or timed out after {}s",
-            timeout.as_secs()
-        )
-    })?;
-    let text = String::from_utf8_lossy(&out);
+    let out = Spec::new("agy /usage", &bin, timeout)
+        .args(["-p", "/usage"])
+        .run(b"")?;
+    let text = out.text();
     let snaps = parse_usage(&text, now, &account_hint(&paths.agy_log_dir()));
     if snaps.is_empty() {
         let head: String = text.chars().take(200).collect();
@@ -175,7 +168,11 @@ pub fn refresh_with_timeout(
         } else {
             head
         };
-        anyhow::bail!("agy /usage produced no weekly limit lines: {}", head.trim());
+        return Err(no_lines(
+            &out,
+            format!("produced no weekly limit lines: {}", head.trim()),
+        )
+        .into());
     }
     crate::db::write_batch(
         conn,
@@ -185,4 +182,13 @@ pub fn refresh_with_timeout(
         },
     )?;
     Ok(RefreshOutcome::Ran)
+}
+
+fn no_lines(out: &super::runner::RunOutput, msg: String) -> RunError {
+    let kind = if out.status.success() {
+        FailureKind::Parse
+    } else {
+        FailureKind::Exit
+    };
+    RunError::new(kind, format!("agy /usage {msg}"))
 }

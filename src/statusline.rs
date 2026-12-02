@@ -4,11 +4,9 @@ use crate::paths::Paths;
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 const WRAP_TIMEOUT: Duration = Duration::from_millis(800);
 const WRAPPED_FILE: &str = "wrapped-statusline.sh";
@@ -35,17 +33,6 @@ fn window(v: &Value) -> Option<Window> {
     })
 }
 
-fn kill_group(child: &mut Child) {
-    // the child leads its own process group; kill the whole group so grandchildren die too
-    let _ = Command::new("kill")
-        .args(["-KILL", "--", &format!("-{}", child.id())])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
 /// Run `cmd` with `input` on stdin; return its stdout, or "" on timeout/error.
 fn run_wrapped(cmd: Command, input: &[u8]) -> Vec<u8> {
     run_with_timeout(cmd, input, WRAP_TIMEOUT).unwrap_or_default()
@@ -53,47 +40,10 @@ fn run_wrapped(cmd: Command, input: &[u8]) -> Vec<u8> {
 
 /// Run `cmd` (in its own process group) with `input` on stdin within `timeout`.
 /// Returns its stdout, or `None` if it could not be spawned or had to be killed.
-pub(crate) fn run_with_timeout(
-    mut cmd: Command,
-    input: &[u8],
-    timeout: Duration,
-) -> Option<Vec<u8>> {
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0);
-    let mut child = cmd.spawn().ok()?;
-    let deadline = Instant::now() + timeout;
-    if let Some(mut si) = child.stdin.take() {
-        let data = input.to_vec();
-        // separate thread: a child that never reads stdin must not block us
-        std::thread::spawn(move || {
-            let _ = si.write_all(&data);
-        });
-    }
-    let (tx, rx) = mpsc::channel();
-    if let Some(mut so) = child.stdout.take() {
-        std::thread::spawn(move || {
-            let mut buf = vec![];
-            let _ = so.read_to_end(&mut buf);
-            let _ = tx.send(buf);
-        });
-    }
-    let out = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()));
-    // stdout closed (or timed out): give the process the rest of the budget to exit
-    let mut exited = false;
-    while Instant::now() < deadline {
-        if matches!(child.try_wait(), Ok(Some(_))) {
-            exited = true;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    if !exited {
-        kill_group(&mut child);
-        return None;
-    }
-    Some(out.unwrap_or_default())
+pub(crate) fn run_with_timeout(cmd: Command, input: &[u8], timeout: Duration) -> Option<Vec<u8>> {
+    crate::adapters::runner::run_command(cmd, "statusline wrapper", input, timeout)
+        .ok()
+        .map(|o| o.stdout)
 }
 
 fn write_snapshot(

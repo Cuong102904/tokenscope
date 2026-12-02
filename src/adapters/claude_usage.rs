@@ -19,14 +19,14 @@
 //! `sha8(email)` and the account is named by its email in the local database.
 
 pub use super::refresh::RefreshOutcome;
-use super::refresh::{resolve, throttle};
+use super::refresh::gate;
+use super::runner::{FailureKind, RunError, Spec};
 use crate::config::Config;
 use crate::model::{Batch, LimitSnapshot, Vendor};
 use crate::paths::Paths;
 use chrono::{Datelike, Local, NaiveDate, NaiveTime, TimeZone};
 use rusqlite::Connection;
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
 const KV_LAST_REFRESH: &str = "claude:last_refresh";
@@ -90,10 +90,12 @@ pub fn identity_key(conn: &Connection) -> Option<String> {
 /// Ask Claude who is signed in. Any failure (old Claude, timeout, odd output) is `None`:
 /// readings then keep the configured key.
 fn identify(bin: &Path, dir: &Path) -> Option<Identity> {
-    let mut cmd = Command::new(bin);
-    cmd.args(["auth", "status", "--json"]).current_dir(dir);
-    let out = crate::statusline::run_with_timeout(cmd, b"", IDENTITY_TIMEOUT)?;
-    parse_auth_status(&String::from_utf8_lossy(&out))
+    let out = Spec::new("claude auth status", bin, IDENTITY_TIMEOUT)
+        .args(["auth", "status", "--json"])
+        .dir(dir)
+        .run(b"")
+        .ok()?;
+    parse_auth_status(&out.text())
 }
 
 /// Remember the identified account: its key, a name (its email, unless the user already named
@@ -267,27 +269,19 @@ pub fn refresh_with(
     bin: &Path,
     now: i64,
 ) -> anyhow::Result<RefreshOutcome> {
-    let Some(bin) = resolve(bin) else {
-        return Ok(RefreshOutcome::NotInstalled);
+    let bin = match gate(conn, bin, KV_LAST_REFRESH, now)? {
+        Ok(bin) => bin,
+        Err(outcome) => return Ok(outcome),
     };
-    if let Some(throttled) = throttle(conn, KV_LAST_REFRESH, now)? {
-        return Ok(throttled);
-    }
     // --no-session-persistence keeps this run out of Claude's session logs (and so out
     // of tokenscope's own numbers). Running inside ~/.tokenscope means that even a
     // Claude version that ignored the flag would never log next to the user's projects.
     let dir = paths.data_dir();
-    std::fs::create_dir_all(&dir)?;
-    let mut cmd = Command::new(&bin);
-    cmd.args(["-p", "--no-session-persistence", "/usage"])
-        .current_dir(&dir);
-    let out = crate::statusline::run_with_timeout(cmd, b"", REFRESH_TIMEOUT).ok_or_else(|| {
-        anyhow::anyhow!(
-            "claude /usage failed to start or timed out after {}s",
-            REFRESH_TIMEOUT.as_secs()
-        )
-    })?;
-    let text = String::from_utf8_lossy(&out);
+    let out = Spec::new("claude /usage", &bin, REFRESH_TIMEOUT)
+        .args(["-p", "--no-session-persistence", "/usage"])
+        .dir(&dir)
+        .run(b"")?;
+    let text = out.text();
     // the user's own choice of account key wins; otherwise the signed-in account names it
     let account = if cfg.claude_account == DEFAULT_ACCOUNT {
         match identify(&bin, &dir) {
@@ -300,7 +294,16 @@ pub fn refresh_with(
     let snaps = parse_usage(&text, now, &account);
     if snaps.is_empty() {
         let head: String = text.chars().take(200).collect();
-        anyhow::bail!("claude /usage produced no usage lines: {}", head.trim());
+        let kind = if out.status.success() {
+            FailureKind::Parse
+        } else {
+            FailureKind::Exit
+        };
+        return Err(RunError::new(
+            kind,
+            format!("claude /usage produced no usage lines: {}", head.trim()),
+        )
+        .into());
     }
     crate::db::write_batch(
         conn,
