@@ -201,7 +201,12 @@ def invoke_agent(
         return run_process(rendered, worktree, env, timeout, log_path, shell=True)
 
     if agent == "claude":
-        extra = shlex.split(os.environ.get("TOKENSCOPE_CLAUDE_ARGS", "-p --permission-mode acceptEdits"))
+        extra = shlex.split(
+            os.environ.get(
+                "TOKENSCOPE_CLAUDE_ARGS",
+                "-p --permission-mode acceptEdits --allowedTools Read,Edit,Write,Glob,Grep,Bash",
+            )
+        )
         cmd = ["claude", *extra, prompt]
         return run_process(cmd, worktree, env, timeout, log_path)
 
