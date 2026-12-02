@@ -207,7 +207,7 @@ def invoke_agent(
                 "-p --permission-mode acceptEdits --allowedTools Read,Edit,Write,Glob,Grep,Bash",
             )
         )
-        cmd = ["claude", *extra, prompt]
+        cmd = ["claude", *extra, "--", prompt]
         return run_process(cmd, worktree, env, timeout, log_path)
 
     if agent == "codex":
