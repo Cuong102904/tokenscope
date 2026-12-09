@@ -18,6 +18,14 @@ BLOCKED_BASENAMES = {"auth.json", ".credentials.json"}
 FORCE_PUSH_RE = re.compile(r"(?:^|\s)(?:-f|--force|--force-with-lease)(?:\s|$)")
 
 
+# `git push [-u] origin claude/<topic>` (optionally src: or refs/heads/ prefix) and nothing else.
+# `^` and `$` keep `&&`, `;` or extra refspecs from riding along.
+CLAUDE_BRANCH_PUSH_RE = re.compile(
+    r"^git\s+push\s+(?:-u\s+|--set-upstream\s+)?origin\s+"
+    r"(?:HEAD:|[\w./-]+:)?(?:refs/heads/)?claude/[\w./-]+$"
+)
+
+
 def is_repo_test_or_source(path_str: str) -> bool:
     norm = path_str.replace("\\", "/")
     if "/tests/fixtures/" in norm or norm.startswith("tests/fixtures/"):
@@ -55,6 +63,8 @@ def check_bash_command(cmd: str) -> str | None:
         if FORCE_PUSH_RE.search(stripped):
             return "Blocked force push. Use normal commits on a feature branch."
         if re.search(r"\bgit\s+(?:-C\s+\S+\s+)?push\s+(?:--?\S+\s+)*origin\b", stripped):
+            if CLAUDE_BRANCH_PUSH_RE.search(stripped):
+                return None  # cloud sessions: origin is tokenscope; only claude/* branches
             return "Blocked 'git push origin': remote 'origin' is not tokenscope. Use 'git push customer <branch>'."
         if re.search(r"\bmain\b", stripped) and not re.search(r":\s*(?!main\b)\S+", stripped):
             # Allow `git push customer main:feat/...` only if explicitly pushing to a non-main branch,

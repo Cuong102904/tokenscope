@@ -261,6 +261,30 @@ print("verify ok")
             self.assertEqual(updated["tasks"][0]["attempts"], 2)
 
 
+class OriginPushGuardTests(unittest.TestCase):
+    def verdict(self, cmd: str) -> bool:
+        ok, _ = pre_tool_guard.evaluate({"tool_name": "Bash", "tool_input": {"command": cmd}})
+        return ok
+
+    def test_origin_push_allowed_only_for_claude_branches(self) -> None:
+        for good in (
+            "git push -u origin claude/lucid-wright-oa8bd4",
+            "git push origin claude/topic-1",
+            "git push origin HEAD:refs/heads/claude/topic-1",
+        ):
+            self.assertTrue(self.verdict(good), good)
+        for bad in (
+            "git push origin main",
+            "git push -u origin feat/x",
+            "git push origin claude/x main",
+            "git push --force origin claude/x",
+            "git push origin claude/x && git push origin main",
+            "git push origin claude/x; git push origin main",
+            "git push origin HEAD:main",
+        ):
+            self.assertFalse(self.verdict(bad), bad)
+
+
 class ReviewPlanHookTests(unittest.TestCase):
     HOOK = ROOT / ".claude/hooks/review-plan.sh"
 
