@@ -261,5 +261,47 @@ print("verify ok")
             self.assertEqual(updated["tasks"][0]["attempts"], 2)
 
 
+class ReviewPlanHookTests(unittest.TestCase):
+    HOOK = ROOT / ".claude/hooks/review-plan.sh"
+
+    def run_hook(self, path: str, env_extra: dict | None = None) -> str:
+        env = {**os.environ, **(env_extra or {})}
+        proc = subprocess.run(
+            ["sh", str(self.HOOK)],
+            input=json.dumps({"tool_name": "Write", "tool_input": {"file_path": path}}),
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.stdout.strip()
+
+    def test_blocks_for_new_spec_and_plan(self) -> None:
+        for path in ("/r/docs/superpowers/specs/x.md", "docs/superpowers/plans/y.md"):
+            out = json.loads(self.run_hook(path))
+            self.assertEqual(out["decision"], "block")
+            self.assertIn("plan-critic", out["reason"])
+
+    def test_ignores_other_files_and_honours_skip(self) -> None:
+        self.assertEqual(self.run_hook("/r/src/main.rs"), "")
+        self.assertEqual(self.run_hook("/r/docs/harness/README.md"), "")
+        self.assertEqual(
+            self.run_hook("docs/superpowers/specs/x.md", {"TOKENSCOPE_SKIP_PLAN_REVIEW": "1"}), ""
+        )
+
+    def test_settings_register_hook_and_agent_exists(self) -> None:
+        settings = json.loads((ROOT / ".claude/settings.json").read_text(encoding="utf-8"))
+        cmds = [
+            h["command"]
+            for m in settings["hooks"]["PostToolUse"]
+            for h in m["hooks"]
+        ]
+        self.assertTrue(any("review-plan.sh" in c for c in cmds))
+        agent = (ROOT / ".claude/agents/plan-critic.md").read_text(encoding="utf-8")
+        self.assertIn("tools: Read, Grep, Glob, WebFetch, WebSearch", agent)
+        self.assertNotIn("Edit", agent.split("---")[1])
+
+
 if __name__ == "__main__":
     unittest.main()

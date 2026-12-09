@@ -1,4 +1,24 @@
 {
+  "permissions": {
+    "deny": [
+      "Read(~/.codex/auth.json)",
+      "Read(~/.claude/.credentials.json)",
+      "Read(~/.local/share/opencode/auth.json)",
+      "Read(**/openai-codex-accounts.json*)",
+      "Edit(~/.codex/auth.json)",
+      "Edit(~/.claude/.credentials.json)"
+    ],
+    "ask": [
+      "Edit(scripts/harness/verify.sh)",
+      "Edit(scripts/harness/verify_ui.*)",
+      "Edit(scripts/harness/privacy_guard.py)",
+      "Edit(.githooks/**)",
+      "Edit(.claude/hooks/**)",
+      "Edit(.claude/settings.json)",
+      "Edit(tests/arch_invariants.rs)",
+      "Edit(.github/workflows/**)"
+    ]
+  },
   "hooks": {
     "PreToolUse": [
       {
@@ -18,6 +38,15 @@
           {
             "type": "command",
             "command": "\"$CLAUDE_PROJECT_DIR/.claude/hooks/post_edit_check.sh\""
+          }
+        ]
+      },
+      {
+        "matcher": "Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR/.claude/hooks/review-plan.sh\""
           }
         ]
       }

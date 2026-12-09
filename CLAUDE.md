@@ -112,6 +112,23 @@ in `tests/fixtures/<vendor>/`; never commit real log lines (they carry project n
 - Filters live in the query string, the tab in the hash. Tabs grey out filters they ignore.
 - UI text is English. Dates via `fmtTs` ("Nov 6, 14:05"), money via `fmtMoney`.
 
+## Design rules (specs, plans, non-trivial changes)
+
+- Read the repo first. Every technical claim in a spec or plan cites a file (`path:line`) or the
+  official docs for the pinned version. No source: write `ASSUMPTION` and add a line to
+  `docs/harness/ASSUMPTIONS.md`. At most about 5 lookups per claim; read the code before the web.
+- Ask for the root cause, not the symptom. Propose 2-4 options with trade-offs, always including
+  "use what already exists" and "do nothing", then recommend one.
+- A check that must pass is mechanical (`scripts/harness/verify.sh`), not the agent's own opinion.
+  Never weaken, skip or delete a test or a harness check to get green.
+- New spec/plan files under `docs/superpowers/` are reviewed by the `plan-critic` subagent
+  (`.claude/agents/plan-critic.md`); the `review-plan.sh` hook asks for it after a `Write`.
+  Set `TOKENSCOPE_SKIP_PLAN_REVIEW=1` to turn it off for small changes.
+- Risk decides who chooses. Reversible and machine-checkable: decide, and log the assumption.
+  Hard to reverse: stop and ask the owner. That means a SQLite schema change or migration,
+  deleting or overwriting user data under `~/.tokenscope`, `Cargo.toml` version or release tags,
+  CI/release workflows, and anything that touches credential files or remotes.
+
 ## Verifying UI changes
 
 `cargo test` covers the API and the TUI buffer, not the browser. For dashboard changes, run

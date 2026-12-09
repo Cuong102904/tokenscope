@@ -19,6 +19,9 @@ This harness wraps `Cuong102904/tokenscope` in five mechanical layers so coding 
      - `pre_tool_guard.py`: blocks reading credential files and dangerous `git push` / `gh pr create` commands.
      - `post_edit_check.sh`: runs `rustfmt --check` / `node --check` immediately after edits.
      - `stop_gate.sh`: when `TOKENSCOPE_HARNESS_STRICT=1` (set automatically by `run_loop.py`), requires `verify.sh --fast` to pass before the agent stops.
+   - `.claude/agents/plan-critic.md` + `review-plan.sh`: a read-only adversarial reviewer. After a new file is written under `docs/superpowers/specs|plans/`, a `PostToolUse` hook (matcher `Write` only, so fixes do not retrigger it) asks Claude to run it. Disable with `TOKENSCOPE_SKIP_PLAN_REVIEW=1`.
+   - `permissions` in `.claude/settings.json`: `deny` for credential files; `ask` before editing the verification machinery (`verify.sh`, hooks, `.githooks`, `arch_invariants.rs`, CI workflows) so a check cannot be loosened silently. Normal tests stay editable.
+   - `docs/harness/ASSUMPTIONS.md`: log of unverified assumptions; risk rules live in `AGENTS.md` rule 6 and the Design rules in `CLAUDE.md`.
    - `.claude/skills/`: `tokenscope-refactor`, `tokenscope-verify`, and `tokenscope-pr`.
 
 3. **Unified Mechanical Verification (`scripts/harness/verify.sh`)**
