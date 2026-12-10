@@ -19,7 +19,9 @@ sys.path.insert(0, str(ROOT / ".claude/hooks"))
 
 import pre_tool_guard  # noqa: E402
 import privacy_guard  # noqa: E402
+import revert_check  # noqa: E402
 import run_loop  # noqa: E402
+import zone_guard  # noqa: E402
 
 
 class PrivacyGuardTests(unittest.TestCase):
@@ -259,6 +261,115 @@ print("verify ok")
             updated = json.loads((repo / "docs/harness/TASKS.json").read_text(encoding="utf-8"))
             self.assertEqual(updated["tasks"][0]["status"], "failed")
             self.assertEqual(updated["tasks"][0]["attempts"], 2)
+
+
+class OriginPushGuardTests(unittest.TestCase):
+    def verdict(self, cmd: str) -> bool:
+        ok, _ = pre_tool_guard.evaluate({"tool_name": "Bash", "tool_input": {"command": cmd}})
+        return ok
+
+    def test_origin_push_allowed_only_for_claude_branches(self) -> None:
+        for good in (
+            "git push -u origin claude/lucid-wright-oa8bd4",
+            "git push origin claude/topic-1",
+            "git push origin HEAD:refs/heads/claude/topic-1",
+        ):
+            self.assertTrue(self.verdict(good), good)
+        for bad in (
+            "git push origin main",
+            "git push -u origin feat/x",
+            "git push origin claude/x main",
+            "git push --force origin claude/x",
+            "git push origin claude/x && git push origin main",
+            "git push origin claude/x; git push origin main",
+            "git push origin HEAD:main",
+        ):
+            self.assertFalse(self.verdict(bad), bad)
+
+
+class ReviewPlanHookTests(unittest.TestCase):
+    HOOK = ROOT / ".claude/hooks/review-plan.sh"
+
+    def run_hook(self, path: str, env_extra: dict | None = None) -> str:
+        env = {**os.environ, **(env_extra or {})}
+        proc = subprocess.run(
+            ["sh", str(self.HOOK)],
+            input=json.dumps({"tool_name": "Write", "tool_input": {"file_path": path}}),
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.stdout.strip()
+
+    def test_blocks_for_new_spec_and_plan(self) -> None:
+        for path in ("/r/docs/superpowers/specs/x.md", "docs/superpowers/plans/y.md"):
+            out = json.loads(self.run_hook(path))
+            self.assertEqual(out["decision"], "block")
+            self.assertIn("plan-critic", out["reason"])
+
+    def test_ignores_other_files_and_honours_skip(self) -> None:
+        self.assertEqual(self.run_hook("/r/src/main.rs"), "")
+        self.assertEqual(self.run_hook("/r/docs/harness/README.md"), "")
+        self.assertEqual(
+            self.run_hook("docs/superpowers/specs/x.md", {"TOKENSCOPE_SKIP_PLAN_REVIEW": "1"}), ""
+        )
+
+    def test_settings_register_hook_and_agent_exists(self) -> None:
+        settings = json.loads((ROOT / ".claude/settings.json").read_text(encoding="utf-8"))
+        cmds = [
+            h["command"]
+            for m in settings["hooks"]["PostToolUse"]
+            for h in m["hooks"]
+        ]
+        self.assertTrue(any("review-plan.sh" in c for c in cmds))
+        agent = (ROOT / ".claude/agents/plan-critic.md").read_text(encoding="utf-8")
+        self.assertIn("tools: Read, Grep, Glob, WebFetch, WebSearch", agent)
+        self.assertNotIn("Edit", agent.split("---")[1])
+
+
+def _diff(path: str, *lines: str) -> str:
+    body = "\n".join(lines)
+    return f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n{body}\n"
+
+
+class ZoneGuardTests(unittest.TestCase):
+    def test_schema_change_in_db_rs_is_a_zone(self) -> None:
+        d = _diff("src/db.rs", "+CREATE TABLE IF NOT EXISTS x(a INTEGER);")
+        self.assertEqual(zone_guard.touched_zones(d), {"schema"})
+
+    def test_ordinary_db_rs_edit_is_not_a_zone(self) -> None:
+        d = _diff("src/db.rs", "+    let n = 1;")
+        self.assertEqual(zone_guard.touched_zones(d), set())
+
+    def test_workflow_cargo_version_and_safety(self) -> None:
+        d = (
+            _diff(".github/workflows/ci.yml", "+run: x")
+            + _diff("Cargo.toml", '-version = "0.2.0"', '+version = "0.2.1"')
+            + _diff("src/safety.rs", "+// x")
+        )
+        self.assertEqual(zone_guard.touched_zones(d), {"ci", "release", "credentials"})
+
+    def test_cargo_dependency_edit_is_not_a_release(self) -> None:
+        d = _diff("Cargo.toml", '-serde = { version = "1" }', '+serde = { version = "2" }')
+        self.assertEqual(zone_guard.touched_zones(d), set())
+
+    def test_approval_from_trailer_or_env(self) -> None:
+        msg = "feat: x\n\nOwner-Approved: schema, ci\n"
+        self.assertEqual(zone_guard.approved(msg, ""), {"schema", "ci"})
+        self.assertEqual(zone_guard.approved("feat: x", "release"), {"release"})
+        self.assertEqual(zone_guard.approved("Owner-Approved is not a trailer here", ""), set())
+
+
+class RevertCheckTests(unittest.TestCase):
+    def test_pick_finds_integration_tests_and_product_changes(self) -> None:
+        tests, product = revert_check.pick(["tests/limits.rs", "tests/common/mod.rs", "src/x.rs"])
+        self.assertEqual(tests, ["limits"])
+        self.assertTrue(product)
+
+    def test_docs_only_change_has_no_product(self) -> None:
+        self.assertEqual(revert_check.pick(["README.md", "tests/a.rs"]), (["a"], False))
 
 
 if __name__ == "__main__":

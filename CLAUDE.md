@@ -67,6 +67,18 @@ in `tests/fixtures/<vendor>/`; never commit real log lines (they carry project n
   OAuth JSON, `*.key`). Go through `safety::check_path` / `scan` helpers; tests assert this.
   Looking at their metadata is fine: `codex_usage::follow_switch` stats `~/.codex/auth.json`
   to notice an account switch.
+- Owner-approved exception (2026-12-09): the user may run a local [9router](https://github.com/decolua/9router)
+  that keeps their OAuth sessions on this machine (`~/.9router`) and asks the providers for
+  5-hour / weekly usage. tokenscope may read those usage numbers **from 9router's HTTP API on
+  `127.0.0.1`**, and nothing more:
+  - tokenscope does not open 9router's database or token files, and does not store, log, print or
+    forward any access/refresh token or cookie (not in `tokenscope.db`, `snapshots/`, errors or tests).
+  - The source is optional and off unless configured in `config.toml`; loopback only, never a remote
+    9router. The numbers keep the limit conventions below and the `sha8` rule for account ids.
+  - Account switching stays with the user (`codex login`); tokenscope does not copy or swap logins.
+  - Everything else in this section still holds: `safety::check_path`, the never-read list and the
+    tests that assert it are unchanged. Any change that makes tokenscope itself read or keep a
+    token needs a new owner decision first.
 - Account identifiers are stored only as `sha8` (first 8 hex of SHA-256); never store raw
   account ids. The one exception, allowed by the owner: the email of the signed-in Claude account
   (from `claude auth status --json`) is kept in the local database as that account's display
@@ -93,6 +105,9 @@ in `tests/fixtures/<vendor>/`; never commit real log lines (they carry project n
 - One snapshot table for every source; scopes are `five_hour`, `weekly`, `monthly`,
   `window_<n>m`, optionally `:<model or group>` (`weekly:Fable`). Keep new sources on these names
   so their readings land on the same cards.
+- A further source, once built, is the local 9router usage API (see Safety and privacy). It must
+  write the same scopes and `source` = `9router`, so its readings land on the same cards and an
+  account it can read no longer waits for a login switch to refresh.
 - `limits::current` takes the newest reading per `(vendor, account, scope)`, drops windows last
   seen under an older plan, and hides accounts with no reading for 30 days.
 - A reading is stale after 30 minutes for windows up to 5 hours, otherwise after 6 hours.
@@ -111,6 +126,23 @@ in `tests/fixtures/<vendor>/`; never commit real log lines (they carry project n
   blanked the canvas in hidden tabs. Timers run only while the page is visible.
 - Filters live in the query string, the tab in the hash. Tabs grey out filters they ignore.
 - UI text is English. Dates via `fmtTs` ("Nov 6, 14:05"), money via `fmtMoney`.
+
+## Design rules (specs, plans, non-trivial changes)
+
+- Read the repo first. Every technical claim in a spec or plan cites a file (`path:line`) or the
+  official docs for the pinned version. No source: write `ASSUMPTION` and add a line to
+  `docs/harness/ASSUMPTIONS.md`. At most about 5 lookups per claim; read the code before the web.
+- Ask for the root cause, not the symptom. Propose 2-4 options with trade-offs, always including
+  "use what already exists" and "do nothing", then recommend one.
+- A check that must pass is mechanical (`scripts/harness/verify.sh`), not the agent's own opinion.
+  Never weaken, skip or delete a test or a harness check to get green.
+- New spec/plan files under `docs/superpowers/` are reviewed by the `plan-critic` subagent
+  (`.claude/agents/plan-critic.md`); the `review-plan.sh` hook asks for it after a `Write`.
+  Set `TOKENSCOPE_SKIP_PLAN_REVIEW=1` to turn it off for small changes.
+- Risk decides who chooses. Reversible and machine-checkable: decide, and log the assumption.
+  Hard to reverse: stop and ask the owner. That means a SQLite schema change or migration,
+  deleting or overwriting user data under `~/.tokenscope`, `Cargo.toml` version or release tags,
+  CI/release workflows, and anything that touches credential files or remotes.
 
 ## Verifying UI changes
 

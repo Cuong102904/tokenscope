@@ -33,6 +33,12 @@ scripts/harness/run_loop.py --next --dry-run   # preview next runnable task with
    - Rust changes: `scripts/harness/verify.sh --fast` (or `--full` before PR).
    - Dashboard changes (`assets/web/`): `scripts/harness/verify.sh --ui` must pass with 0 page errors and 0 horizontal overflow on desktop and phone (`390px`).
 
+6. **Risk-based decisions**
+   - Reversible and machine-checkable: decide and log the assumption in `docs/harness/ASSUMPTIONS.md`.
+   - Hard to reverse (SQLite schema/migrations, deleting user data, releases, CI workflows,
+     credentials, remotes): stop and ask the owner.
+   - Never weaken or delete a test or harness check to get green.
+
 ## Further Reading
 
 - [CLAUDE.md](CLAUDE.md) — detailed architecture, code map, token/cost/limit semantics, and workflow.
