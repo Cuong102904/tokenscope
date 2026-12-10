@@ -128,6 +128,13 @@ if [ "$MODE" != "ui" ]; then
   run_step "shell-check" check_shell
   run_step "privacy" python3 scripts/harness/privacy_guard.py --repo
   run_step "harness-tests" python3 -m unittest scripts/harness/test_harness.py
+  # These compare against origin/main; skip quietly where that ref is not available.
+  if git rev-parse --verify -q origin/main >/dev/null; then
+    run_step "zone-guard" python3 scripts/harness/zone_guard.py
+    if [ "$MODE" = "full" ]; then
+      run_step "revert-check" python3 scripts/harness/revert_check.py
+    fi
+  fi
 fi
 
 if [ "$RUN_UI" = "yes" ]; then

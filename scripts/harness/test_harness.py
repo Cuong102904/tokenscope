@@ -19,7 +19,9 @@ sys.path.insert(0, str(ROOT / ".claude/hooks"))
 
 import pre_tool_guard  # noqa: E402
 import privacy_guard  # noqa: E402
+import revert_check  # noqa: E402
 import run_loop  # noqa: E402
+import zone_guard  # noqa: E402
 
 
 class PrivacyGuardTests(unittest.TestCase):
@@ -325,6 +327,49 @@ class ReviewPlanHookTests(unittest.TestCase):
         agent = (ROOT / ".claude/agents/plan-critic.md").read_text(encoding="utf-8")
         self.assertIn("tools: Read, Grep, Glob, WebFetch, WebSearch", agent)
         self.assertNotIn("Edit", agent.split("---")[1])
+
+
+def _diff(path: str, *lines: str) -> str:
+    body = "\n".join(lines)
+    return f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n{body}\n"
+
+
+class ZoneGuardTests(unittest.TestCase):
+    def test_schema_change_in_db_rs_is_a_zone(self) -> None:
+        d = _diff("src/db.rs", "+CREATE TABLE IF NOT EXISTS x(a INTEGER);")
+        self.assertEqual(zone_guard.touched_zones(d), {"schema"})
+
+    def test_ordinary_db_rs_edit_is_not_a_zone(self) -> None:
+        d = _diff("src/db.rs", "+    let n = 1;")
+        self.assertEqual(zone_guard.touched_zones(d), set())
+
+    def test_workflow_cargo_version_and_safety(self) -> None:
+        d = (
+            _diff(".github/workflows/ci.yml", "+run: x")
+            + _diff("Cargo.toml", '-version = "0.2.0"', '+version = "0.2.1"')
+            + _diff("src/safety.rs", "+// x")
+        )
+        self.assertEqual(zone_guard.touched_zones(d), {"ci", "release", "credentials"})
+
+    def test_cargo_dependency_edit_is_not_a_release(self) -> None:
+        d = _diff("Cargo.toml", '-serde = { version = "1" }', '+serde = { version = "2" }')
+        self.assertEqual(zone_guard.touched_zones(d), set())
+
+    def test_approval_from_trailer_or_env(self) -> None:
+        msg = "feat: x\n\nOwner-Approved: schema, ci\n"
+        self.assertEqual(zone_guard.approved(msg, ""), {"schema", "ci"})
+        self.assertEqual(zone_guard.approved("feat: x", "release"), {"release"})
+        self.assertEqual(zone_guard.approved("Owner-Approved is not a trailer here", ""), set())
+
+
+class RevertCheckTests(unittest.TestCase):
+    def test_pick_finds_integration_tests_and_product_changes(self) -> None:
+        tests, product = revert_check.pick(["tests/limits.rs", "tests/common/mod.rs", "src/x.rs"])
+        self.assertEqual(tests, ["limits"])
+        self.assertTrue(product)
+
+    def test_docs_only_change_has_no_product(self) -> None:
+        self.assertEqual(revert_check.pick(["README.md", "tests/a.rs"]), (["a"], False))
 
 
 if __name__ == "__main__":
