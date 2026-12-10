@@ -247,3 +247,132 @@ fn hot_path_collect_smoke_is_fast() {
         "collect smoke took too long: {elapsed:?}"
     );
 }
+
+/// A limit scope is `five_hour`, `weekly`, `monthly` or `window_<n>m`, optionally followed by
+/// `:<model or group>` (CLAUDE.md, Limits). Anything else will not land on the dashboard cards.
+fn scope_is_valid(scope: &str) -> bool {
+    let (base, qualifier) = match scope.split_once(':') {
+        Some((b, q)) => (b, Some(q)),
+        None => (scope, None),
+    };
+    let base_ok = matches!(base, "five_hour" | "weekly" | "monthly")
+        || base
+            .strip_prefix("window_")
+            .and_then(|r| r.strip_suffix('m'))
+            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+    base_ok && qualifier.is_none_or(|q| !q.trim().is_empty())
+}
+
+#[test]
+fn scope_validator_accepts_and_rejects_the_right_shapes() {
+    for ok in [
+        "five_hour",
+        "weekly",
+        "monthly",
+        "window_60m",
+        "weekly:Fable",
+        "window_90m:gpt 5",
+    ] {
+        assert!(scope_is_valid(ok), "{ok} should be a valid scope");
+    }
+    for bad in [
+        "",
+        "5h",
+        "seven_day",
+        "weekly:",
+        "window_m",
+        "window_5",
+        "Weekly",
+    ] {
+        assert!(!scope_is_valid(bad), "{bad} should be rejected");
+    }
+}
+
+#[test]
+fn limit_scopes_from_every_source_follow_the_naming_convention() {
+    let fixtures = repo_root().join("tests/fixtures");
+    let mut scopes: Vec<(String, String)> = Vec::new();
+
+    let claude =
+        fs::read_to_string(fixtures.join("claude_usage/usage.txt")).expect("claude fixture");
+    for s in tokenscope::adapters::claude_usage::parse_usage(&claude, 0, "acct") {
+        scopes.push(("claude /usage".into(), s.scope));
+    }
+    let agy_text = fs::read_to_string(fixtures.join("agy/usage.txt")).expect("agy fixture");
+    for s in tokenscope::adapters::agy::parse_usage(&agy_text, 0, "acct") {
+        scopes.push(("agy /usage".into(), s.scope));
+    }
+    let codex: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(fixtures.join("codex_usage/rate_limits.json")).expect("codex fixture"),
+    )
+    .expect("codex fixture is JSON");
+    for s in tokenscope::adapters::codex_usage::parse_rate_limits(&codex, 0) {
+        scopes.push(("codex app-server".into(), s.scope));
+    }
+    for minutes in [300, 10080, 43200, 90] {
+        scopes.push((
+            "codex scope_for".into(),
+            tokenscope::adapters::codex::scope_for(minutes),
+        ));
+    }
+
+    assert!(
+        scopes.len() >= 4,
+        "fixtures produced too few scopes to prove anything: {scopes:?}"
+    );
+    for (source, scope) in &scopes {
+        assert!(
+            scope_is_valid(scope),
+            "source `{source}` produced limit scope `{scope}`. Use five_hour, weekly, monthly or \
+             window_<n>m, optionally `:<model or group>` (CLAUDE.md, Limits), so the reading lands \
+             on the same dashboard card. Fix the adapter; do not loosen this check."
+        );
+    }
+}
+
+#[test]
+fn schema_stores_no_cost_columns() {
+    let db_rs = fs::read_to_string(repo_root().join("src/db.rs")).expect("read src/db.rs");
+    let start = db_rs
+        .find("const SCHEMA")
+        .expect("SCHEMA const in src/db.rs");
+    let end = db_rs[start..].find("\";").expect("end of SCHEMA") + start;
+    let schema = db_rs[start..end].to_lowercase();
+    for word in ["cost", "price", "usd", "dollar", "amount", "spend"] {
+        assert!(
+            !schema.contains(word),
+            "src/db.rs SCHEMA mentions `{word}`. Cost is computed at query time from the price \
+             table and never stored (CLAUDE.md, Cost), so price changes apply to history. Compute \
+             it in src/query/ instead of adding a column."
+        );
+    }
+}
+
+#[test]
+fn tests_never_spawn_the_real_agent_clis() {
+    let mut files: Vec<PathBuf> = WalkDir::new(repo_root().join("tests"))
+        .into_iter()
+        .filter_map(Result::ok)
+        .map(|e| e.into_path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("rs"))
+        .collect();
+    files.sort();
+    for path in files {
+        let code = strip_line_comments(&fs::read_to_string(&path).expect("read test file"));
+        for tool in ["claude", "codex", "agy"] {
+            for pattern in [
+                format!("Command::new(\"{tool}\")"),
+                format!("Command::new(\"/usr/bin/{tool}\")"),
+            ] {
+                assert!(
+                    !code.contains(&pattern),
+                    "{} runs the real `{tool}` via `{pattern}`. Tests must never run the real \
+                     claude, codex or agy: write a fake script with TestSandbox::fake_ok / \
+                     fake_fail and run it with isolated_cmd, or stamp the refresh throttle in kv \
+                     first (CLAUDE.md, Safety and privacy).",
+                    path.display()
+                );
+            }
+        }
+    }
+}
